@@ -13,6 +13,8 @@
  * memory note. */
 #include "loader_common.h"
 #include "loader_counters.h"
+#include "loader_crash.h"
+#include "engine_error.inc"
 #ifndef _WIN32
 #include <dlfcn.h>
 #endif
@@ -1600,10 +1602,32 @@ __attribute__((noreturn,used)) void mac_Exit_trace(int code) {
     fflush(stderr);
     _Exit(code);
 }
-__attribute__((noreturn,used)) void mac_abort_trace(void) {
-    fprintf(stderr, "[dom6-loader] abort() called from %p\n",
-            __builtin_return_address(0));
+/* abort() is also how the engine's fatal-error routine ends: it prints "Något gick fel!" and
+ * its message, offers a dialog, then aborts. SIGABRT is not a crash signal, so without this the
+ * log says only that something went wrong, never where. An abort from inside the game prints
+ * an [ENGINE ERROR] block (the routine's message when it is that routine, then a backtrace from
+ * the engine's frame) and the abort goes ahead. engine_error.inc says how the routine is told
+ * apart and where it keeps its message. */
+__attribute__((noreturn,used,noinline)) void mac_abort_trace(void) {
+    uint64_t ret = (uint64_t)__builtin_return_address(0);
+    /* The abort stub leaves x29 alone, so this frame's saved x29 is the engine's. */
+    uint64_t *frame = (uint64_t *)__builtin_frame_address(0);
+    uint64_t engine_fp = frame[0];
+    fprintf(stderr, "[dom6-loader] abort() called from %p\n", (void *)ret);
     fflush(stderr);
+    if (loader_in_mac_image(ret)) {
+        fflush(stdout);
+        fprintf(stderr, "\n[ENGINE ERROR] abort() from the game\n");
+        if (ret == ENGINE_FATAL_ABORT_RET && engine_fp && (engine_fp & 7) == 0) {
+            const char *msg = *(const char **)(engine_fp + ENGINE_FATAL_MSG_FP_OFF);
+            fprintf(stderr, "  fatal-error routine, message: %.600s\n", msg ? msg : "(null)");
+        }
+        fflush(stderr);
+        loader_emit_where("abort ret", ret);
+        loader_emit_backtrace(engine_fp, (uint64_t)(uintptr_t)frame);
+        fprintf(stderr, "[/ENGINE ERROR]\n");
+        fflush(stderr);
+    }
     abort();
 }
 

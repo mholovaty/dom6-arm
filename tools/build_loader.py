@@ -14,7 +14,8 @@ writes:
   ├── gl_redirect.inc    gl_redirects[] table
   ├── got_bindings.inc   body of fill_got()
   ├── segments.inc       body of mmap_segments() (mmap calls per Mach-O seg)
-  └── entry.inc          #define MAC_ENTRYPOINT 0x…UL
+  ├── entry.inc          #define MAC_ENTRYPOINT 0x…UL
+  └── engine_error.inc   where the fatal-error routine calls abort()
 
 The hand-written sources in src/ are the source of truth for loader
 behaviour; this script is the source of truth for binary-dependent data
@@ -580,6 +581,74 @@ def emit_entry(entry_va):
         f"{HEADER}\n#define MAC_ENTRYPOINT 0x{entry_va:016x}UL\n")
 
 
+def _sext(value, bits):
+    return value - (1 << bits) if value & (1 << (bits - 1)) else value
+
+
+def _adrp_page(pc, word):
+    return (pc & ~0xfff) + (_sext(((word >> 5) & 0x7ffff) << 2 | (word >> 29) & 3, 21) << 12)
+
+
+def find_engine_fatal(binary, raw, binding_slots):
+    """Where the engine's fatal-error routine calls abort(), and where it keeps its message.
+
+    The routine prints "Något gick fel!" and its one argument, then calls abort(), whose GOT
+    slot the loader owns. The loader recognises the routine by that call's return address and
+    reads the message back from the routine's frame, at a fixed offset from its x29. Both are
+    found here by decoding the code around the only reference to the string, and the script
+    fails rather than guess if the shape is not the one described.
+    """
+    banner = "Något gick fel!\n\0".encode()
+    off = raw.find(banner)
+    if off < 0 or raw.find(banner, off + 1) >= 0:
+        sys.exit("[build_loader] the fatal-error banner is not in the binary exactly once")
+    seg = next(s for s in binary.segments
+               if s.file_offset <= off < s.file_offset + s.file_size)
+    banner_va = seg.virtual_address + off - seg.file_offset
+
+    abort_slot = next((a for a, n in binding_slots if n == "_abort"), None)
+    stubs = binary.get_section("__stubs")
+    sc, sb = bytes(stubs.content), stubs.virtual_address
+    abort_stub = None
+    for i in range(0, len(sc) - 11, 12):
+        w0, w1 = (int.from_bytes(sc[i + k:i + k + 4], "little") for k in (0, 4))
+        if _adrp_page(sb + i, w0) + ((w1 >> 10) & 0xfff) * 8 == abort_slot:
+            abort_stub = sb + i
+    if abort_stub is None:
+        sys.exit("[build_loader] no __stubs entry calls _abort")
+
+    text = binary.get_section("__text")
+    code, base = bytes(text.content), text.virtual_address
+    words = [int.from_bytes(code[i:i + 4], "little") for i in range(0, len(code) - 3, 4)]
+    refs = [i for i in range(len(words) - 1)
+            if (words[i] & 0x9f000000) == 0x90000000
+            and (words[i + 1] & 0xffc00000) == 0x91000000
+            and _adrp_page(base + 4 * i, words[i]) + ((words[i + 1] >> 10) & 0xfff) == banner_va]
+    if len(refs) != 1:
+        sys.exit(f"[build_loader] the fatal-error banner has {len(refs)} code references, not 1")
+    ref = refs[0]
+
+    abort_ret = next((base + 4 * j + 4 for j in range(ref, ref + 256)
+                      if (words[j] & 0xfc000000) == 0x94000000
+                      and base + 4 * j + 4 * _sext(words[j] & 0x3ffffff, 26) == abort_stub), None)
+    # add x29, sp, #k  and  str x0, [sp, #imm]: the frame base and the message's spill slot
+    frame = next((j for j in range(ref, ref - 64, -1) if (words[j] & 0xffc003ff) == 0x910003fd), None)
+    spill = next((j for j in range(ref, ref - 64, -1) if (words[j] & 0xffc003ff) == 0xf90003e0), None)
+    if abort_ret is None or frame is None or spill is None:
+        sys.exit("[build_loader] the fatal-error routine is not shaped as expected")
+    msg_off = ((words[spill] >> 10) & 0xfff) * 8 - ((words[frame] >> 10) & 0xfff)
+    return base + 4 * ref, abort_ret, msg_off
+
+
+def emit_engine_error(banner_ref, abort_ret, msg_off):
+    """gen/engine_error.inc — how the loader recognises the engine's fatal-error path."""
+    (GEN_DIR / "engine_error.inc").write_text(
+        f"{HEADER}\n"
+        f"/* the fatal-error routine prints its banner at 0x{banner_ref:x} */\n"
+        f"#define ENGINE_FATAL_ABORT_RET  0x{abort_ret:016x}UL  /* return address of its abort() */\n"
+        f"#define ENGINE_FATAL_MSG_FP_OFF ({msg_off})  /* its message pointer, from its x29 */\n")
+
+
 def emit_sdl_table(sdl_map):
     """gen/sdl_table.inc — where SDL2's dynapi jump_table sits, and how big it is.
 
@@ -672,6 +741,7 @@ def main():
     emit_segments(segments)
     emit_entry(binary.entrypoint)
     emit_sdl_table(sdl_map)
+    emit_engine_error(*find_engine_fatal(binary, MAC_BIN.read_bytes(), binding_slots))
 
     # GEN_DIR was resolved to an absolute path; print relative to REPO when
     # under it, else just print the absolute path.
