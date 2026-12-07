@@ -294,7 +294,7 @@ def detect_required_sdl_version(mac_path):
     return m.group(1).decode() if m else None
 
 
-def emit_jump_table(archive_path, mac_path, out_path):
+def emit_jump_table(archive_path, mac_path, out_path, slots_from=None):
     """Produce sdl_map.json containing the canonical SDL_dynapi jump_table
     location, slot count, and per-slot public symbol name.
 
@@ -306,18 +306,26 @@ def emit_jump_table(archive_path, mac_path, out_path):
         sys.exit(f"could not detect SDL2 version embedded in {mac_path}")
     sys.stderr.write(f"dom6_mac requires SDL2 {sdl_version}\n")
 
-    with tempfile.TemporaryDirectory() as td:
-        td = Path(td)
-        extract_archive(archive_path, td)
-        dynapi_obj = td / "SDL_dynapi.o"
-        if not dynapi_obj.is_file():
-            sys.exit(f"SDL_dynapi.o missing from {archive_path} — "
-                     f"is this really a libSDL2.a static archive?")
-        slots_raw = decode_jump_table_slots(dynapi_obj)
-
-    public_names = [_strip_dynapi_suffix(n) if n else None for n in slots_raw]
+    if slots_from:
+        # The slot order is fixed by the SDL2 source version, so a map of the
+        # same version supplies it.
+        prev = json.loads(Path(slots_from).read_text())
+        if prev["sdl_version"] != sdl_version:
+            sys.exit(f"{slots_from} is SDL2 {prev['sdl_version']}, "
+                     f"dom6_mac needs {sdl_version}")
+        public_names = prev["slots"]
+    else:
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            extract_archive(archive_path, td)
+            dynapi_obj = td / "SDL_dynapi.o"
+            if not dynapi_obj.is_file():
+                sys.exit(f"SDL_dynapi.o missing from {archive_path} — "
+                         f"is this really a libSDL2.a static archive?")
+            slots_raw = decode_jump_table_slots(dynapi_obj)
+        public_names = [_strip_dynapi_suffix(n) if n else None for n in slots_raw]
     slot_count = len(public_names)
-    sys.stderr.write(f"decoded {slot_count} slots from SDL_dynapi.o relocations\n")
+    sys.stderr.write(f"{slot_count} slots\n")
 
     jt_va, sec_key, density, current = find_jump_table(mac_path, slot_count)
     sys.stderr.write(f"jump_table located in {sec_key[0]}/{sec_key[1]} at va={jt_va:#x} "
@@ -347,7 +355,10 @@ def main():
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--mac-bin",     required=True,
                     help="path to dom6_mac (Mach-O ARM64)")
-    ap.add_argument("--sdl-archive", required=True,
+    ap.add_argument("--slots-from",
+                    help="sdl_map.json of an earlier release linked with the "
+                         "same SDL2 version; its slot list replaces --sdl-archive")
+    ap.add_argument("--sdl-archive",
                     help="path to a libSDL2.a built from the SDL2 version "
                          "dom6 was linked against (Homebrew bottle, locally "
                          "compiled, etc. — script validates the version)")
@@ -355,14 +366,16 @@ def main():
                     help="output path for sdl_map.json")
     args = ap.parse_args()
 
-    arch = Path(args.sdl_archive)
-    if not arch.is_file():
+    if bool(args.slots_from) == bool(args.sdl_archive):
+        sys.exit("give exactly one of --sdl-archive and --slots-from")
+    arch = Path(args.sdl_archive) if args.sdl_archive else None
+    if arch and not arch.is_file():
         sys.exit(f"missing libSDL2.a: {arch}")
     mac_bin = Path(args.mac_bin)
     if not mac_bin.is_file():
         sys.exit(f"missing dom6_mac: {mac_bin}")
 
-    return emit_jump_table(arch, mac_bin, args.out)
+    return emit_jump_table(arch, mac_bin, args.out, args.slots_from)
 
 
 if __name__ == "__main__":

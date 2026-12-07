@@ -40,6 +40,12 @@ This runs two scripts in sequence:
    `shim_enum.inc`, `shim_table.inc`, `shim_thunks.inc`,
    `gl_redirect.inc`, `sdl_redirect.inc`) into `data/6.37/`.
 
+Without a `libSDL2.a`, `tools/sdl_lookup.py --slots-from data/<older>/sdl_map.json`
+takes the slot list from an earlier release linked with the same SDL2 version
+(the slot order depends only on the SDL2 source version; the version is
+checked) and scans the new `dom6_mac` for the jump table.  Check the path first
+by regenerating the older release and requiring byte-identical output.
+
 Total runtime: a few seconds.  Total output: ~280 KB per release.
 
 The pipeline is deterministic — re-running with the same inputs produces
