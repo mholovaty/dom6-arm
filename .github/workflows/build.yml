@@ -24,11 +24,9 @@ concurrency:
 
 jobs:
   linux-arm64:
-    # ONE ARTEFACT PER GAME VERSION, built in ONE job. The loader's tables describe one
-    # upstream build and it refuses any other, so a single artefact built at the Makefile
-    # default silently expects whichever release that happens to be. A matrix is the obvious
-    # shape and the wrong one: it renames the job per leg, and `main`'s required status checks
-    # name these jobs exactly. So the versions are looped and the job keeps its name.
+    # The loader's tables describe one upstream build and it refuses any other. The artefact
+    # is built for the newest release under data/; the older ones are only compiled, so that
+    # they stay buildable. One job, not a matrix: `main`'s required checks name these jobs.
     name: Linux ARM64
     runs-on: ubuntu-24.04-arm
     steps:
@@ -44,8 +42,11 @@ jobs:
           packages: build-essential libgl1-mesa-dev libglu1-mesa-dev libbz2-dev zlib1g-dev
           version: 1.0  # bump to force a rebuild even when packages list is unchanged
 
-      - name: make build
-        run: make build
+      - name: make build (every release under data/, the newest last)
+        run: |
+          for version in $(ls data | sort -V); do
+            make DOM6_VERSION="$version" build
+          done
 
       - name: Stage runtime distribution
         # DOM6_VERSION.txt sits next to the binary so users can confirm which upstream
