@@ -24,7 +24,7 @@ binary).  Mismatch is a loud, immediate error.
 
 ```bash
 make regen-data \
-    DOM6_VERSION=6.37 \
+    DOM6_VERSION=6.40 \
     MAC_BIN=/path/to/dom6_mac \
     SDL_ARCHIVE=/path/to/libSDL2.a
 ```
@@ -33,12 +33,18 @@ This runs two scripts in sequence:
 
 1. **`tools/sdl_lookup.py`** — extracts SDL2's dynapi jump-table layout
    from `libSDL2.a` (the slot order), scans `dom6_mac` for the
-   jump-table address, writes `data/6.37/sdl_map.json`.
+   jump-table address, writes `data/6.40/sdl_map.json`.
 2. **`tools/build_loader.py`** — reads `dom6_mac` (segments, GOT
    bindings, imports), classifies every imported symbol, and writes the
    8 `.inc` files (`entry.inc`, `segments.inc`, `got_bindings.inc`,
    `shim_enum.inc`, `shim_table.inc`, `shim_thunks.inc`,
-   `gl_redirect.inc`, `sdl_redirect.inc`) into `data/6.37/`.
+   `gl_redirect.inc`, `sdl_redirect.inc`) into `data/6.40/`.
+
+Without a `libSDL2.a`, `tools/sdl_lookup.py --slots-from data/<older>/sdl_map.json`
+takes the slot list from an earlier release linked with the same SDL2 version
+(the slot order depends only on the SDL2 source version; the version is
+checked) and scans the new `dom6_mac` for the jump table.  Check the path first
+by regenerating the older release and requiring byte-identical output.
 
 Total runtime: a few seconds.  Total output: ~280 KB per release.
 
@@ -59,3 +65,7 @@ loses or doubles ~200 GOT entries usually indicates a wrong input.
 4. `make regen-data DOM6_VERSION=<X.Y> MAC_BIN=… SDL_ARCHIVE=…`
 5. Diff against the previous version: `git diff data/`.
 6. Commit `data/<X.Y>/`.
+
+The directories of earlier releases may stay: `make build` takes the newest,
+`make DOM6_VERSION=<X.Y> build` any other.  A loader runs only the `dom6_mac`
+its tables describe and refuses every other one by name.

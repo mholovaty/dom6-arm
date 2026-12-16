@@ -20,6 +20,7 @@ ones.
 | Adreno driver | 31.0.148.0 (2026-03-18) — passing.  Earlier 31.0.96.0 (2025-02) sporadically hung; see [`snapdragon_adreno_drivers.md`](../snapdragon_adreno_drivers.md). |
 | Launch path   | Steam install dir; loader auto-detects `dom6_mac` next to `dom6_arm64.exe`.                                                                               |
 | Vulkan loader | System `vulkan-1.dll`; ICD discovery via `qcvk_icd_arm64x.json` in DriverStore.                                                                           |
+| Dom6 6.40     | Passing, 2026-12-16: window, sound, a 6.37 save and its recruitment screen. Package: Mesa 26.3.2, SDL2 through sdl2-compat and SDL3.                      |
 
 ### Linux ARM64
 

@@ -59,8 +59,9 @@ endif
 
 # ── Paths ────────────────────────────────────────────────────────────
 # The NEWEST tables we carry, so a plain `make build` targets the current game rather than
-# whichever release was current when this line was last edited. Only the release we target is
-# kept — old tables are dropped on migration, since the loader refuses any binary but its own.
+# whichever release was current when this line was last edited. An older release whose tables
+# are still under data/ is built with `make DOM6_VERSION=<ver> build`; one loader serves one
+# release and refuses the dom6_mac of any other.
 DOM6_VERSION ?= $(lastword $(sort $(notdir $(wildcard data/*))))
 SRC_DIR      := src
 DATA_DIR     := data/$(DOM6_VERSION)
@@ -106,18 +107,18 @@ help:
 
 build: $(LOADER_BIN) $(BUILD_DIR)/DOM6_VERSION.txt
 
-$(LOADER_BIN): $(LOADER_SRC) | $(BUILD_DIR) data-check check-va
+$(LOADER_BIN): $(LOADER_SRC) $(wildcard $(DATA_DIR)/*.inc) $(BUILD_DIR)/DOM6_VERSION.txt | $(BUILD_DIR) data-check check-va
 	$(CC) $(CFLAGS) -I$(SRC_DIR) -I$(DATA_DIR) \
 	    -o $@ $(LOADER_SRC) $(LDFLAGS) $(LDLIBS)
 
 # Surfaces the upstream Dominions 6 version this build targets — shipped
 # next to the binary in CI artifacts so users can confirm at a glance
 # which dom6_mac their downloaded loader matches.
-# ALWAYS rewritten: it records a VALUE, not a file, so depending on the Makefile let the stamp
-# survive a version change and report the wrong game.
-.PHONY: $(BUILD_DIR)/DOM6_VERSION.txt
-$(BUILD_DIR)/DOM6_VERSION.txt: | $(BUILD_DIR)
-	@echo "$(DOM6_VERSION)" > $@
+# Checked on every run and rewritten when the version differs from the last build's; the
+# loader depends on it, so choosing another DOM6_VERSION always rebuilds.
+.PHONY: FORCE
+$(BUILD_DIR)/DOM6_VERSION.txt: FORCE | $(BUILD_DIR)
+	@echo "$(DOM6_VERSION)" | cmp -s - $@ 2>/dev/null || echo "$(DOM6_VERSION)" > $@
 
 # Every address inside the Mac binary belongs to ONE build of the game: the segments after
 # __TEXT sit wherever its size leaves them, so a release that changes that size moves them
