@@ -1083,6 +1083,49 @@ static void mac_set_errno_from_wsa(int connecting) {
     }
 }
 
+/* The socket this process connected to a game server, -1 when there is none. */
+static volatile LONG server_sock = -1;
+
+static DWORD WINAPI show_lost_connection(LPVOID unused) {
+    (void)unused;
+    MessageBoxA(NULL,
+                "The connection to the game server is lost.\n\n"
+                "The game cannot send or receive turns any more. "
+                "Start it again and reconnect.",
+                "Dominions 6", MB_OK | MB_ICONWARNING | MB_SETFOREGROUND | MB_TOPMOST);
+    return 0;
+}
+
+/* errno after a failed recv/send.  The game takes only EPIPE for a dead connection and
+ * retries on everything else.  Winsock has no EPIPE: it keeps returning the error that ended
+ * the connection, so those errors become EPIPE here.
+ *
+ * The game does not tell the player, and waits for the server's answer without a limit, so
+ * the loss of the server is shown once per connection.  The box gets its own thread: the
+ * caller is the game's network thread. */
+static void mac_set_errno_from_transfer(int fd) {
+    int err = WSAGetLastError();
+    switch (err) {
+        case WSAECONNRESET:
+        case WSAECONNABORTED:
+        case WSAENETRESET:
+        case WSAETIMEDOUT:
+        case WSAESHUTDOWN:
+            break;
+        default:
+            mac_set_errno_from_wsa(0);   /* WSAEWOULDBLOCK → EAGAIN(35) */
+            return;
+    }
+    if (InterlockedCompareExchange(&server_sock, -1, fd) == fd) {
+        fprintf(stderr, "[dom6-loader] connection to the game server lost (winsock %d)\n", err);
+        fflush(stderr);
+        HANDLE t = CreateThread(NULL, 0, show_lost_connection, NULL, 0, NULL);
+        if (t) CloseHandle(t);
+    }
+    WSASetLastError(err);
+    errno = 32;   /* macOS EPIPE */
+}
+
 static int mac_socket(int d, int t, int p) {
     SHIM_HIT(SHIM__socket);
     SOCKET s = socket(mac_af_to_win(d), t, p);
@@ -1109,6 +1152,7 @@ static int mac_connect(int f, const void *a, int l) {
     int wl = mac_sa_to_win(a, l, &ws);
     if (wl < 0) { WSASetLastError(WSAEAFNOSUPPORT); return -1; }
     int r = connect((SOCKET)f, (struct sockaddr*)&ws, wl);
+    InterlockedExchange(&server_sock, f);
     if (r) mac_set_errno_from_wsa(1);   /* connecting: WSAEWOULDBLOCK → EINPROGRESS(36) */
     WSTRACE("[shim] mac_connect(fd=%d) = %d  wsa=%d errno=%d\n",
             f, r, r ? WSAGetLastError() : 0, errno);
@@ -1148,6 +1192,7 @@ static int mac_close(int fd) {
     SHIM_HIT(SHIM__close);
     int type = 0, len = (int)sizeof type;
     if (getsockopt((SOCKET)fd, SOL_SOCKET, SO_TYPE, (char *)&type, &len) == 0) {
+        InterlockedCompareExchange(&server_sock, -1, fd);
         int r = closesocket((SOCKET)fd);
         if (r) mac_set_errno_from_wsa(0);
         WSTRACE("[shim] mac_close(sock=%d) = %d  err=%d\n",
@@ -1176,7 +1221,7 @@ static long mac_recv(int f, void *b, unsigned n, int g) {
     SHIM_HIT(SHIM__recv);
     int win_g = mac_msg_to_win(g);
     long r = recv((SOCKET)f, (char*)b, (int)n, win_g);
-    if (r < 0) mac_set_errno_from_wsa(0);   /* WSAEWOULDBLOCK → EAGAIN(35) */
+    if (r < 0) mac_set_errno_from_transfer(f);
     WSTRACE("[shim] mac_recv(fd=%d, n=%u, mac_flags=0x%x→win=0x%x) = %ld  err=%d\n",
             f, n, g, win_g, r, r < 0 ? WSAGetLastError() : 0);
     return r;
@@ -1185,7 +1230,7 @@ static long mac_send(int f, const void *b, unsigned n, int g) {
     SHIM_HIT(SHIM__send);
     int win_g = mac_msg_to_win(g);
     long r = send((SOCKET)f, (const char*)b, (int)n, win_g);
-    if (r < 0) mac_set_errno_from_wsa(0);   /* WSAEWOULDBLOCK → EAGAIN(35) */
+    if (r < 0) mac_set_errno_from_transfer(f);
     WSTRACE("[shim] mac_send(fd=%d, n=%u, mac_flags=0x%x→win=0x%x) = %ld  err=%d\n",
             f, n, g, win_g, r, r < 0 ? WSAGetLastError() : 0);
     return r;
